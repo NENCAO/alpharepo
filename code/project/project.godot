@@ -1,0 +1,27 @@
+; Engine configuration file.
+; Godot 4.7 Honkai: Star Rail Pixel-Art Parry Prototype — 開拓者(女)+球棒 vs 原版銀狼 (匹諾康尼)
+
+config_version=5
+
+[application]
+
+config/name="開拓者(女) vs 銀狼 — 匹諾康尼彈刀原型"
+run/main_scene="res://level_1.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[physics]
+
+common/physics_ticks_per_second=60
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0
+renderer/rendering_method="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.06, 0.05, 0.12, 1)
