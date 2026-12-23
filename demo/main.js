@@ -1,13 +1,13 @@
 (()=>{'use strict';
-const $=s=>document.querySelector(s),cv=$('#game'),PI=Math.PI,TAU=2*PI,{abs,min,max,sin,cos,sign}=Math,clamp=(v,a,b)=>max(a,min(b,v)),ease=(a,b,v)=>a+(b-a)*min(1,v),gold='#ffda8b',mint='#92ffef',rose='#ff8095',white='#fff9eb',debug=$('#d');
+const $=s=>document.querySelector(s),cv=$('#game'),PI=Math.PI,TAU=2*PI,{abs,min,max,sin,cos,sign}=Math,clamp=(v,a,b)=>max(a,min(b,v)),ease=(a,b,v)=>a+(b-a)*min(1,v),moveToward=(v,to,step)=>abs(to-v)<=step?to:v+sign(to-v)*step,T=Tuning,gold='#ffda8b',mint='#92ffef',rose='#ff8095',white='#fff9eb',debug=$('#d');
 
 const screen=cv.getContext('2d'),screenBuffer=document.createElement('canvas')
 screenBuffer.width=640;screenBuffer.height=360
 const world=screenBuffer.getContext('2d')
-let c=screen,answer=0,shots=[],arrival=0,ready=false
+let c=screen,answer=0,shots=[],arrival=0,ready=false,shake=0,ghosts=[],floats=[],slashArcs=[]
 let down={},edge={},lastpad={},pad=false,mode='start',s,p,units,particles,fx,clock=0,cx=0,cy=0,t=0,stop=0,flash=0,secret=null,toast='',sub='',show=0,cut=0,held=0,freeze=0,flashType=0,zoom=1,stepNo=0,nowPad=null;
-const keys={ArrowLeft:'left',KeyA:'left',KeyD:'right',ArrowRight:'right',Space:'jump',KeyJ:'hit',KeyK:'guard',KeyX:'hit',ShiftLeft:'roll',ShiftRight:'roll',KeyS:'down',ArrowDown:'down',KeyE:'use',ArrowUp:'up',KeyW:'up',Equal:'zin',NumpadAdd:'zin',Minus:'zout',NumpadSubtract:'zout',KeyG:'target',Escape:'pause',KeyP:'pause',Tab:'map',KeyM:'map',KeyR:'retry',KeyF:'full',KeyV:'sound',F2:'tool',F3:'quiet',Enter:'enter'};
-function makeUnit(type,x,y,l,r,h){return {type,x,y,l,r,h,max:h,poise:0,seal:0,blockCount:0,brace:0,flinch:0,shoving:false,sweep:false,dir:-1,state:'rest',timer:.7,duration:.7,combo:0,count:0,phase:1,walk:0,stiff:0,inv:0,done:false,post:0,hit:false}}
+const keys={ArrowLeft:'left',KeyA:'left',KeyD:'right',ArrowRight:'right',Space:'jump',KeyJ:'hit',KeyK:'hit',KeyX:'hit',ShiftLeft:'roll',ShiftRight:'roll',KeyS:'down',ArrowDown:'down',KeyE:'use',ArrowUp:'up',KeyW:'up',Equal:'zin',NumpadAdd:'zin',Minus:'zout',NumpadSubtract:'zout',KeyG:'target',Escape:'pause',KeyP:'pause',Tab:'map',KeyM:'map',KeyR:'retry',KeyF:'full',KeyV:'sound',F2:'tool',F3:'quiet',Enter:'enter'};
+function makeUnit(type,x,y,l,r,h){return {type,x,y,l,r,h,max:h,poise:0,seal:0,blockCount:0,brace:0,flinch:0,shoving:false,sweep:false,dir:-1,state:'rest',timer:.7,duration:.7,combo:0,count:0,phase:1,walk:0,stiff:0,inv:0,done:false,post:0,hit:false,strikeWait:0,atkId:0}}
 // Positions in 1280 x 720 world units. The rendering grid is two units per pixel.
 // The sleeping organ sits underneath a bridge. Its pipes become the return route.
 const extension=1800,W=7100+extension,gates=5550+extension,saveKey='dream-bat-pixel-04',mutekey=saveKey+'-mute'
@@ -623,8 +623,11 @@ function overture(dt){
  }
 }
 function playChorus(){
- if(!p.chorusReady||!p.poise)return
- p.chorusReady=false;p.poise=p.seal=0;ring(p.x,p.y-64,gold,118);burst(p.x,p.y-68,mint,18);snd('bell')
+ if(!p.chorusReady)return
+ const e=activeBoss()
+ p.chorusReady=false;ring(p.x,p.y-64,gold,124);burst(p.x,p.y-68,mint,20);snd('bell')
+ if(s.arena&&e&&!e.done&&e.state!=='broken')pressure(e,12)
+ addFloat(p.x,p.y-118,'管風琴共鳴!',gold)
 }
 const platforms=()=>[...spires,carRoof,...tiles,...tilesForTrip().map(o=>o[1]===1670&&(o[5]==='archive'&&s.vault||o[5]==='booth'&&s.matinee)?[o[0],o[1],o[2],22,'bridge',o[5]]:o),...boothPaths(),...(s.bell?[crossing]:[]),...(s.double?[returnShelf,organKeys]:[]),...railTiles.filter((o,i)=>railOn(i))]
 // Cut through one station. Heights are shared by movement, scenery and the survey map.
@@ -706,11 +709,22 @@ const itemArt={nova:2,reel:8,zenith:8,crown:2,heart:2,encore:2,shield:8,t2:1,t1:
 let muted=false,quiet=false
 try{muted=localStorage.getItem(mutekey)==='1'}catch{}
 function audio(){Sound.start();Sound.mute(muted)}
-const snd=(name,k=1)=>Sound.play(name,k)
+const snd=(name,k=1,rate=1)=>Sound.play(name,k,rate)
+function addShake(v){shake=max(shake,v)}
+function addFloat(x,y,txt,col=gold){floats.push({x,y,txt,col,life:.72,maxLife:.72})}
+function addSlashArc(r,col,heavy,delay=0){
+ slashArcs.push({ofsX:p.dir*24,ofsY:p.ground?-62:-74,dir:p.dir,r,col,t:-delay,dur:heavy?.20:.15,heavy,flip:p.chain===2&&!heavy})
+}
+function spawnGhost(col='#5deeff'){
+ if(!Actor.snapshot)return
+ const snap=Actor.snapshot(p,t)
+ if(snap)ghosts.push({...snap,col,life:T.GHOST_LIFE,maxLife:T.GHOST_LIFE})
+}
 function zone(){return s.win?'win':s.arena?'boss':p.y>610?'pit':'city'}
 function activeBoss(){return units[0]}
 function spawn(x,y){
- shots=[];cut=answer=stop=arrival=0;p={x,y,shove:0,poise:0,deflect:0,defend:false,brace:0,seal:0,repeat:0,weak:0,eject:0,lift:0,gun:1.12,miss:false,watch:0,erect:0,bulb:[0,0,0],bolt:null,aim:null,castTime:0,railTrail:0,vx:0,vy:0,dir:1,hp:s.max,ground:platforms().find(o=>y===surface(o,x)&&x>=o[0]&&x<=o[0]+o[2])||null,air:0,inv:.6,cd:0,roll:0,swing:0,bounce:0,charge:0,charging:false,stun:0,queue:0,coy:0,hang:0,stride:0,chain:0,clash:0,buf:0,aid:0,rep:0,boost:false,wasY:y,heavy:false,poseT:0,land:0,guard:s.shield,orbs:[0,0,0],run:0,fall:0,link:0,turn:0,mid:0,orbTime:0}
+ shots=[];cut=answer=stop=arrival=shake=0;ghosts=[];floats=[];slashArcs=[]
+ p={x,y,shove:0,poise:0,deflect:0,defend:false,brace:0,seal:0,repeat:0,weak:0,eject:0,lift:0,gun:1.12,miss:false,watch:0,erect:0,bulb:[0,0,0],bolt:null,aim:null,castTime:0,railTrail:0,vx:0,vy:0,recoil:0,dir:1,hp:s.max,ground:platforms().find(o=>y===surface(o,x)&&x>=o[0]&&x<=o[0]+o[2])||null,air:0,inv:.6,cd:0,roll:0,rollBuf:0,rollDodged:false,hurtRoll:0,swing:0,length:.40,atk:T.ATTACKS.atk1,atkKey:'atk1',bounce:0,charge:0,charging:false,chargePose:false,stun:0,queue:0,coy:0,hang:0,stride:0,chain:0,clash:0,clashCancel:false,clashStreak:0,lastSwingT:9,lastSwingVs:-1,swingFresh:true,buf:0,aid:0,rep:0,boost:false,wasY:y,heavy:false,poseT:0,land:0,guard:s.shield,orbs:[0,0,0],run:0,fall:0,link:0,turn:0,mid:0,flip:0,jumpHeld:false,ghostCd:0,orbTime:0}
  cx=clamp(x-485,0,W-1280);cy=clamp(y-481,-1070,2700);answer=cut=stop=flash=0;particles=[];fx=[];down={};edge={};held=0
 }
 function setup(data={}){
@@ -776,7 +790,7 @@ window.addEventListener('keydown',e=>{let k=keys[e.code];if(!k||e.altKey||e.ctrl
 window.addEventListener('keyup',e=>{delete down[keys[e.code]]});
 cv.onpointerdown=()=>{if(mode!=='map')key('enter')};
 window.onblur=()=>{down={};edge={};p.charging=false;if(p.aim)p.aim.rearm=true;if(p.grip)p.grip.rearm=true;if(mode=='play')mode='paused';Sound.scene(zone(),false)};
-function poll(){let g;try{g=navigator.getGamepads?.()}catch{};g=g&&Array.from(g).find(Boolean);let v={};if(g){let b=i=>g.buttons[i]?.pressed;v={left:g.axes[0]<-.3||b(14),right:g.axes[0]>.3||b(15),down:g.axes[1]>.55||b(13),jump:b(0),hit:b(2),roll:b(1)||b(5),use:b(4),guard:b(6)&&!b(7)&&mode==='play',up:g.axes[1]<-.4||b(12),target:b(3),zin:mode==='map'&&b(7),zout:mode==='map'&&b(6),pause:b(9),map:b(8),retry:mode!=='map'&&b(6)&&b(7)};for(let k in v)if(v[k]&&!lastpad[k]){pad=true;key(k)}}lastpad=v}
+function poll(){let g;try{g=navigator.getGamepads?.()}catch{};g=g&&Array.from(g).find(Boolean);let v={};if(g){let b=i=>g.buttons[i]?.pressed;v={left:g.axes[0]<-.3||b(14),right:g.axes[0]>.3||b(15),down:g.axes[1]>.55||b(13),jump:b(0),hit:b(2)||b(6)&&!b(7)&&mode==='play',roll:b(1)||b(5),use:b(4),up:g.axes[1]<-.4||b(12),target:b(3),zin:mode==='map'&&b(7),zout:mode==='map'&&b(6),pause:b(9),map:b(8),retry:mode!=='map'&&b(6)&&b(7)};for(let k in v)if(v[k]&&!lastpad[k]){pad=true;key(k)}}lastpad=v}
 const on=k=>!!(down[k]||lastpad[k]),btn=(a,b)=>pad?b:a;
 function burst(x,y,col,n=14,v=260){for(let i=0;i<n;i++){let a=Math.random()*TAU,k=v*(.2+Math.random());particles.push({x,y,col,vx:cos(a)*k,vy:sin(a)*k-50,life:.27+Math.random()*.32})}}
 function ring(x,y,col,size=92){fx.push({x,y,col,size,life:.32})}
@@ -784,18 +798,20 @@ function respawn(death=true){
  if(death)s.dead++
  setup({...s});mode='play';save()
 }
-function interrupt(){p.shove=0;p.defend=false;p.deflect=p.eject=0;p.ride=null;p.grip=null;p.charging=false;p.charge=p.swing=p.bounce=p.roll=p.buf=p.queue=p.clash=p.link=p.orbTime=0;p.boost=false;p.aim=null;p.castTime=0}
+function interrupt(){p.shove=0;p.defend=false;p.deflect=p.eject=0;p.ride=null;p.grip=null;p.charging=false;p.chargePose=false;p.charge=p.swing=p.bounce=p.roll=p.rollBuf=p.buf=p.queue=p.clash=p.link=p.orbTime=p.recoil=p.hurtRoll=0;p.clashCancel=false;p.boost=false;p.aim=null;p.castTime=0}
 function hurt(dir,fall=false){
  if(p.knockdown||p.inv>0&&!fall)return
- if(!fall&&p.guard){p.guard=!!p.spare;p.spare=false;p.inv=s.arena?.62:1;if(s.arena){interrupt();p.stun=.17;p.vx=dir*250}ring(p.x,p.y-55,gold);snd('switch');return}
+ if(!fall&&p.guard){p.guard=!!p.spare;p.spare=false;p.inv=s.arena?.62:1;if(s.arena){interrupt();p.stun=.17;p.hurtRoll=.17;p.vx=dir*250;addShake(6)}ring(p.x,p.y-55,gold);snd('switch');return}
  if(!$('#imm').checked)p.hp--
- interrupt();p.inv=s.arena?.68:1.26;p.stun=.24;p.vx=dir*340;flash=.26;flashType=1;burst(p.x,p.y-52,rose)
- if(s.arena&&s.spark&&!p.savedOnce&&p.hp<=0){p.hp=1;p.savedOnce=true;ring(p.x,p.y-55,gold,169);snd('ability')}
+ interrupt();p.inv=s.arena?T.HURT_INVULN_ARENA:T.HURT_INVULN;p.stun=T.HURT_TIME;p.hurtRoll=fall?0:T.HURT_TIME;p.vx=dir*330;p.vy=min(p.vy,0);p.clashStreak=0;flash=.24;flashType=1;burst(p.x,p.y-52,rose,18,260);addShake(10)
+ if(!fall)stop=.085
+ if(s.arena&&s.spark&&!p.savedOnce&&p.hp<=0){p.hp=1;p.savedOnce=true;ring(p.x,p.y-55,gold,169);snd('ability');addFloat(p.x,p.y-125,'安可心燈護體!',gold)}
  if(fall){
    p.knockdown={age:0,dir:p.dir};p.vx=p.vy=0;p.inv=0
    edge={};snd(p.hp<=0?'death':'hurt');return
  }
  if(p.hp<=0){freeze=.62;mode='dead';snd('death');return}
+ addFloat(p.x,p.y-115,'-1 血格 (Shift 受身)',rose)
  snd('hurt')
 }
 // Freeze the world on contact. The fade hides the camera cut to the checkpoint.
@@ -861,7 +877,11 @@ function takeItem(id,x,y,name){
 
  snd(id==='double'||id==='t1'?'ability':'pickup');save()
 }
-function activeSwing(){return p.swing>0&&p.length-p.swing>=.043&&p.length-p.swing<.23}
+function activeSwing(){
+ if(p.swing<=0)return false
+ const age=p.length-p.swing,a=p.atk||T.ATTACKS.atk1
+ return age>=a.on&&age<=max(a.off,.22)
+}
 function inBatReach(x,y,r=132,dir=p.dir){
  const dx=(x-p.x)*dir
  return dx>=-35&&dx<=r&&abs(p.y-y-76)<93
@@ -1546,40 +1566,20 @@ function pressure(e,force,injury=0){
  shots=[];cut=answer=0
  pose(e,'broken',3.25);ring(e.x,e.y-75,gold,140);burst(e.x,e.y-80,gold,22,245);snd('break')
 }
-function strain(amount){
- p.poise=min(100,p.poise+amount);p.seal=.79
- if(p.poise<100)return
- interrupt();p.stun=.78;p.weak=.78;p.vx=-p.dir*170
- snd('break');ring(p.x,p.y-52,rose,72);burst(p.x,p.y-60,rose,13)
+function strain(){
+ // 純 Godot 風格 (2.A)：攻擊即招架，取消獨立格擋與玩家架勢失衡條
 }
 function raiseGuard(){
- learned('guard')
- const late=p.repeat>0
- if(late)strain(7)
- if(p.stun)return
- p.swing=p.charge=p.buf=0;p.charging=false
- p.deflect=(+$('#timing').value/1000)*(late?.41:1)
- p.repeat=.31
 }
 function defend(dt){
  for(const key of ['deflect','brace','seal','repeat','weak'])p[key]=max(0,p[key]-dt)
- if(p.poise>=100&&!p.weak)p.poise=37
- const pressed=edge.guard||edge.use,held=on('guard')||on('use')
- // Cancel only the wind-up or recovery. A committed swing cannot also block.
- if(pressed&&!p.stun&&!p.roll&&(!p.swing||p.length-p.swing<.063||p.swing<.095)){
-  raiseGuard()
- }
- p.defend=!!(held&&!p.roll&&!p.stun&&!p.swing&&!p.charging)
- if(p.defend||p.deflect)p.dir=guardFacing()
- if(!p.seal&&!p.stun&&!p.swing&&!p.charging){
-   const reset=(p.defend?23:10)*(.5+.5*p.hp/s.max)
-   p.poise=max(0,p.poise-dt*reset)
- }
+ p.defend=false;p.poise=0
 }
-function impact(e,strong=false,voice='hit'){
- burst((p.x+e.x)*.5,p.y-61,strong?gold:white,strong?34:12,350)
- stop=strong?.095:.042
- if(voice)snd(voice)
+function impact(e,strong=false,voice='hit',shakeAmt=null,stopAmt=null,rate=1){
+ burst((p.x+e.x)*.5,p.y-61,strong?gold:white,strong?30:14,strong?350:260)
+ stop=stopAmt!=null?stopAmt:(strong?.095:.05)
+ addShake(shakeAmt!=null?shakeAmt:(strong?8.5:3.5))
+ if(voice)snd(voice,1,rate)
 }
 // Act II is part of the same duel. Only discoveries cross the checkpoint.
 // Neither crossing the east threshold nor merely seeing a lamp grants an assist.
@@ -1893,77 +1893,202 @@ function stageArt(e){
 function execute(e){
  if(e.state!=='broken'||e.done)return
  learned('finish')
- show=0;impact(e,true,'counter');p.hp=min(s.max,p.hp+1);p.inv=1;p.heavy=true;p.swing=.39;p.length=.49;p.dir=sign(e.x-p.x)||1;flash=.16;flashType=0
+ show=0;impact(e,true,'counter',13,.13);p.hp=min(s.max,p.hp+1);p.inv=1;p.heavy=true;p.atkKey='charged';p.atk=T.ATTACKS.charged;p.swing=.39;p.length=.49;p.dir=sign(e.x-p.x)||1;flash=.16;flashType=0
+ spawnGhost('#ffd966')
  if(e.phase===1)reprise(e);else win(e)
 }
-function startSwing(big=false){
+function timeToBossStrike(e){
+ if(!s.arena||!e||e.done||projected(e))return 99
+ if(e.state==='wind')return max(0,e.timer)+.08
+ if(e.state==='strike'&&!e.hit)return max(0,e.timer-.26)
+ return 99
+}
+function timeToShot(){
+ if(!s.arena||!shots.length)return 99
+ let best=99
+ for(const f of shots){
+   if(f.back||!f.vx)continue
+   const dist=(p.x-f.x)*sign(f.vx)
+   if(dist>-20)best=min(best,max(0,dist)/abs(f.vx))
+ }
+ return best
+}
+function clashWindowSec(){
+ return (+$('#timing').value||90)/1000
+}
+function startSwing(big=false,forcedStep=0){
  learned('swing')
- p.deflect=0;p.defend=false
- p.batReach=null;p.heavy=big;p.length=big?.53:.355;p.swing=p.length;p.aid++;p.bounce=p.clash=p.buf=0
- p.chain=big||!p.link?1:p.chain%3+1;p.link=.82;p.swish=false
+ p.deflect=0;p.defend=false;p.chargePose=false
+ const b=activeBoss(),air=!p.ground
+ let key='atk1',step=1
+ if(big){
+   key='charged';step=3
+ }else if(air){
+   key='air';step=4
+ }else{
+   if(forcedStep>0)step=forcedStep
+   else if(p.link>0&&p.chain>=1&&p.chain<=2)step=p.chain+1
+   else step=1
+   // 快棒保護：銀狼快落刀或彈幕逼近時，第 3 段慢揮自動切回快棒 atk1，保證拚刀時機一致
+   if(step===3&&min(timeToBossStrike(b),timeToShot())<T.FAST_CLASH_LEAD)step=1
+   key=step===1?'atk1':step===2?'atk2':'atk3'
+ }
+ const atk=T.ATTACKS[key]
+ const bAtkId=s.arena&&b?(b.atkId||0):-1
+ p.swingFresh=p.lastSwingT>=T.CLASH_FRESH_GAP||p.lastSwingVs!==bAtkId
+ p.lastSwingVs=bAtkId;p.lastSwingT=0
+ p.atkKey=key;p.atk=atk;p.batReach=null;p.heavy=key==='charged'||key==='atk3'
+ p.length=atk.dur;p.swing=atk.dur;p.aid++;p.bounce=p.clash=p.buf=0;p.clashCancel=false
+ p.chain=step;p.link=key==='charged'||key==='air'?0:atk.dur+T.COMBO_KEEP
+ p.swish=false;p.ghostCd=0
+ // 前踏補距離（貼近銀狼時不穿模；空中揮棒保留原本水平速度）
+ if(!air&&atk.lunge>0){
+   const gap=s.arena&&b&&!b.done&&!projected(b)?(b.x-p.x)*p.dir:999
+   if(!(gap>0&&gap<100&&abs(b.y-p.y)<90)){
+     p.vx=p.dir*max(atk.lunge,abs(p.vx)*.5)
+   }
+ }
+ // 刀光與判定開啟時間精準同步
+ const arcR=key==='charged'?118:key==='atk3'?100:key==='air'?84:key==='atk2'?84:78
+ const arcCol=p.heavy?'#ffd966':'#7defff'
+ addSlashArc(arcR,arcCol,p.heavy,atk.on)
 }
 // A buffered swing may turn toward the returning outline. Damage remains
 // disabled until the solid sprite and the live health bar return together.
 function canFaceBoss(e){
- return abs(e.x-p.x)<235&&(!projected(e)||e.state==='drop'&&e.timer<=.12)
+ return abs(e.x-p.x)<T.CLASH_AUTO_FACE&&(!projected(e)||e.state==='drop'&&e.timer<=.12)
+}
+function startRoll(dir,wasHurt=false){
+ interrupt()
+ p.dir=dir||p.dir
+ p.roll=T.ROLL_TIME;p.cd=T.ROLL_TIME+T.ROLL_GAP;p.inv=max(p.inv,T.ROLL_INVULN)
+ p.rollDodged=false;p.vx=p.dir*T.ROLL_SPEED;p.ghostCd=0
+ snd('roll',1,1.12);burst(p.x,p.y-35,mint,12,190)
+ spawnGhost('#5deeff')
+ if(wasHurt){
+   addFloat(p.x,p.y-112,'受身翻滾!',mint)
+   ring(p.x,p.y-42,mint,74)
+ }
 }
 function move(dt){
  const a=Number(on('right'))-Number(on('left')),priorGround=p.ground,prevDir=p.dir
- for(let k of ['cd','inv','roll','stun','shove','bounce','clash','swing','buf','queue','coy','hang','rep','land','link','turn','orbTime','mid'])p[k]=max(0,p[k]-dt)
+ const jumpNow=on('jump')
+ for(let k of ['cd','inv','roll','rollBuf','hurtRoll','stun','shove','bounce','clash','swing','buf','queue','coy','hang','rep','land','link','turn','orbTime','mid','flip','ghostCd'])p[k]=max(0,p[k]-dt)
+ p.lastSwingT+=dt
+ p.recoil=moveToward(p.recoil,0,T.RECOIL_DECEL*dt)
  p.orbs=p.orbs.map(v=>max(0,v-dt))
  if(s.arena)defend(dt)
- if(p.ground){p.air=s.double?1:0;p.coy=.095}
- if(edge.jump)p.queue=.14
- if(edge.hit)p.buf=.14
+ if(p.ground){p.air=s.double?1:0;p.coy=T.COYOTE_TIME;p.flip=0}
+ if(edge.jump)p.queue=T.INPUT_BUFFER
+ if(edge.hit)p.buf=T.INPUT_BUFFER
+ if(edge.roll)p.rollBuf=T.INPUT_BUFFER
+
+ // 翻滾（支援常規翻滾、攻擊取消翻滾，以及受擊後的「受身翻滾」）
+ if(p.rollBuf>0&&!p.roll&&p.cd<=0&&(!p.stun||p.hurtRoll>0)){
+   startRoll(a||p.dir,p.stun>0)
+ }
+
+ const atkAge=p.swing>0?p.length-p.swing:0
+ const canCancelAtk=!p.swing||p.clashCancel||p.bounce>0||atkAge>=(p.atk?.cancel??.30)
+
  if(!p.stun&&!p.roll){
-  if(edge.roll&&!p.cd){
-    interrupt();p.roll=.32;p.cd=.79;p.inv=max(p.inv,.314);p.dir=a||p.dir;snd('roll')
-  }else if(p.queue&&p.bounce){
-   p.vy=-1135;p.vx=(a||p.dir)*365;p.queue=p.bounce=p.swing=p.clash=p.coy=0;p.boost=true;p.ground=null;p.charging=false;ring(p.x,p.y,mint);snd('double')
-  }else if(p.queue&&((p.coy||p.air)&&!p.boost||p.boost&&p.air&&p.vy>-500)){
+  if(p.queue&&p.bounce){
+   p.vy=-1135;p.vx=(a||p.dir)*365;p.queue=p.bounce=p.swing=p.clash=p.coy=0;p.clashCancel=false;p.boost=true;p.ground=null;p.charging=false;p.chargePose=false;p.flip=T.FLIP_TIME;ring(p.x,p.y,mint);snd('double')
+  }else if(p.queue&&canCancelAtk&&((p.coy||p.air)&&!p.boost||p.boost&&p.air&&p.vy>-500)){
    p.queue=0
-   if(on('down')&&['bridge','organ'].includes(p.ground?.[4])){learned('drop');p.y+=9;p.vy=185;p.coy=0;p.ground=null}
+   if(on('down')&&['bridge','organ'].includes(p.ground?.[4])){learned('drop');p.y+=9;p.vy=185;p.coy=0;p.ground=null;p.swing=0;p.clashCancel=false}
    else{
     learned('start')
     const dbl=!p.coy
-    if(dbl){p.air=0;ring(p.x,p.y,mint);burst(p.x,p.y,mint,9)}
-    p.vy=dbl?-840:-865;p.coy=0;p.ground=null;p.rep=.13;p.mid=.16;snd(dbl?'double':'jump')
+    if(dbl){
+      p.air=0;p.flip=T.FLIP_TIME
+      ring(p.x,p.y,mint,76);burst(p.x,p.y,mint,14,220)
+      p.vy=-T.DOUBLE_JUMP_SPEED
+    }else{
+      // 預輸入跳躍若起跳當下已放開鍵，直接給小跳
+      p.vy=-T.JUMP_SPEED*(jumpNow?1:T.JUMP_TAP_MULT)
+      burst(p.x,p.y,gold,8,130)
+    }
+    p.coy=0;p.ground=null;p.swing=0;p.clashCancel=false;p.rep=.09;p.mid=.16;snd(dbl?'double':'jump')
    }
   }
-  if(p.buf&&!p.roll&&(!p.swing||p.swing<.065||p.bounce)){
+  if(p.buf&&!p.roll&&canCancelAtk){
     let b=activeBoss()
     if(s.arena&&b.state==='broken'&&abs(p.x-b.x)<185&&abs(p.y-b.y)<135){p.buf=0;execute(b);return}
-    if(s.arena&&shots.some(f=>!f.back&&(p.x-f.x)*f.vx>=0&&abs(f.x-p.x)<230))p.dir=guardFacing()
-    else if(s.arena&&canFaceBoss(b))p.dir=sign(b.x-p.x)||p.dir
-    else if(a)p.dir=a
-    if(s.matinee&&p.y===1670&&abs(p.x-3150)<120)p.dir=sign(3150-p.x)||p.dir
-    if(!s.bell&&p.y===510&&abs(p.x-bell[0])<=132)p.dir=sign(bell[0]-p.x)||p.dir
-    if(s.rail&&!s.circuit&&abs(p.x-5925)<150&&p.y===514)p.dir=sign(5925-p.x)||p.dir
-    if(!s.organ&&abs(p.x-organ[0])<=155&&p.y>840&&p.y<1050)p.dir=sign(organ[0]-p.x)||p.dir
-    for(const [x,y] of [...chimes,[carRoof[0]+133,carRoof[1]]])
-     if(p.ground&&abs(p.x-x)<=134&&abs(p.y-y)<12)p.dir=sign(x-p.x)||p.dir
-    if(p.rehearsal?.age>0&&p.y>640&&!p.rehearsal.back)p.dir=1
-    const dock=dockRange()
-    if(dock>=0)p.dir=sign(docks[dock][0]-p.x)||p.dir
-    startSwing();p.charging=true;p.charge=0
+    // 空中連續揮棒不超過一輪，除非著地或拼刀取消
+    const allowAir=p.ground||p.clashCancel||p.bounce>0||!p.swing||p.chain!==4
+    if(allowAir){
+      if(a)p.dir=a
+      else if(s.arena&&shots.some(f=>!f.back&&(p.x-f.x)*f.vx>=0&&abs(f.x-p.x)<250))p.dir=guardFacing()
+      else if(s.arena&&canFaceBoss(b))p.dir=sign(b.x-p.x)||p.dir
+      if(s.matinee&&p.y===1670&&abs(p.x-3150)<120)p.dir=sign(3150-p.x)||p.dir
+      if(!s.bell&&p.y===510&&abs(p.x-bell[0])<=132)p.dir=sign(bell[0]-p.x)||p.dir
+      if(s.rail&&!s.circuit&&abs(p.x-5925)<150&&p.y===514)p.dir=sign(5925-p.x)||p.dir
+      if(!s.organ&&abs(p.x-organ[0])<=155&&p.y>840&&p.y<1050)p.dir=sign(organ[0]-p.x)||p.dir
+      for(const [x,y] of [...chimes,[carRoof[0]+133,carRoof[1]]])
+       if(p.ground&&abs(p.x-x)<=134&&abs(p.y-y)<12)p.dir=sign(x-p.x)||p.dir
+      if(p.rehearsal?.age>0&&p.y>640&&!p.rehearsal.back)p.dir=1
+      const dock=dockRange()
+      if(dock>=0)p.dir=sign(docks[dock][0]-p.x)||p.dir
+      const forced=p.clashCancel?(p.chain===1?2:1):0
+      startSwing(false,forced);p.charging=true;p.charge=0
+    }
   }
   if(p.charging){
    let old=p.charge;p.charge+=dt
-   if(old<.45&&p.charge>=.45)snd('charge',.68)
-   if(!on('hit')){if(p.charge>=.45&&!p.roll)startSwing(true);p.charging=false}
+   if(p.charge>=T.CHARGE_POSE_TIME&&!p.swing)p.chargePose=true
+   if(old<T.CHARGE_TIME&&p.charge>=T.CHARGE_TIME){snd('charge',.72,1.15);burst(p.x,p.y-92,gold,16,190)}
+   if(!on('hit')){
+     const full=p.charge>=T.CHARGE_TIME
+     p.charging=false;p.chargePose=false;p.charge=0
+     if(full&&!p.roll)startSwing(true)
+   }
   }
  }
- if(p.swing&&!p.swish&&p.length-p.swing>.062){p.swish=true;snd(p.heavy?'heavy':'bat')}
- if(!p.castTime&&!on('jump')&&p.vy< -510&&!p.boost&&!p.rep)p.vy=-390
- if(a&&!p.defend&&!p.castTime&&!p.roll&&!p.swing&&!p.stun&&!p.clash)p.dir=a
- if(p.dir!==prevDir)p.turn=.069
- let speed=+$('#speed').value
- p.vx=p.roll?p.dir*(490+270*sin(PI*p.roll/.32)):p.stun?p.vx:ease(p.vx,a*speed*(p.defend?.44:p.swing?.71:1),dt*(p.ground?26:15))
+ // 揮棒音效隨連段變調
+ if(p.swing&&!p.swish&&p.length-p.swing>=(p.atk?.on??.05)){
+   p.swish=true
+   const rate=p.atkKey==='atk2'?1.22:p.atkKey==='atk3'?.85:p.atkKey==='air'?1.15:p.atkKey==='charged'?.92:1.08
+   snd(p.heavy?'heavy':'bat',1,rate)
+ }
+ // 比例削速小跳：放開跳躍鍵瞬間乘以 JUMP_CUT (0.45)，俐落不黏
+ if(p.jumpHeld&&!jumpNow&&p.vy<0&&!p.boost&&!p.castTime&&!p.orbTime&&!p.rep){
+   p.vy*=T.JUMP_CUT
+ }
+ p.jumpHeld=jumpNow
+
+ if(a&&!p.castTime&&!p.roll&&!p.swing&&!p.stun&&!p.clash)p.dir=a
+ if(p.dir!==prevDir)p.turn=.048
+
+ // 水平移動：告別黏滯緩動，對標 Godot 瞬時響應 + 翻滾線性衰減 + 揮棒走位
+ const speed=+$('#speed').value||T.RUN_SPEED
+ if(p.roll){
+   p.vx=moveToward(p.vx,0,T.ROLL_DECEL*dt)
+   if(p.ghostCd<=0){p.ghostCd=T.GHOST_INTERVAL;spawnGhost('#5deeff')}
+ }else if(p.stun){
+   p.vx=moveToward(p.vx,0,T.ATK_DECEL*dt)
+ }else if(p.swing){
+   if((p.heavy||p.atkKey==='air')&&p.length-p.swing<.26&&p.ghostCd<=0){
+     p.ghostCd=T.GHOST_INTERVAL
+     spawnGhost(p.heavy?'#ffd966':'#7defff')
+   }
+   if(a){
+     const top=p.ground?min(T.ATTACK_MOVE_SPEED,speed*.62):speed
+     const acc=p.vx*a<top?T.ATK_ACCEL_UP:T.ATK_DECEL
+     p.vx=moveToward(p.vx,a*top,acc*dt)
+   }else{
+     p.vx=moveToward(p.vx,0,T.ATK_DECEL*dt)
+   }
+ }else{
+   const top=p.chargePose?min(T.CHARGE_MOVE_SPEED,speed*.55):speed
+   p.vx=moveToward(p.vx,a*top,(p.ground?T.GROUND_ACCEL:T.AIR_ACCEL)*dt)
+ }
+
  if(p.castTime>0){p.castTime=max(0,p.castTime-dt);if(p.roll||p.stun||p.ground||p.swing)p.castTime=0;else p.vx=p.flightX+a*52}
  if(p.eject&&!p.stun&&!p.roll){p.eject=max(0,p.eject-dt);if(!a)p.vx=p.launchDir*216}
  if(p.orbTime&&!p.roll&&!p.stun)p.vx=a?a*(speed+250*p.orbTime/.48):p.orbDir*403
  const oldX=p.x
- p.x=clamp(p.x+p.vx*dt,s.arena?W-1240:32,s.open?W-50:gates-70)
+ p.x=clamp(p.x+(p.vx+p.recoil)*dt,s.arena?W-1240:32,s.open?W-50:gates-70)
  // Walls are the sides of solid viaducts. Never push a falling player through a pillar.
  if(p.y>510&&p.y<1184&&oldX>=1557&&oldX<=2003)p.x=clamp(p.x,1586,1974)
  if(p.y>514&&p.y<1184&&oldX>=2777&&oldX<=4873)p.x=clamp(p.x,2807,p.y>1080&&oldX<3440?3423:4843)
@@ -1980,17 +2105,27 @@ function move(dt){
  // Keep the descending player on the open side of the projection house.
  if(p.y>2562&&oldX<2420)p.x=min(p.x,2403)
  if(p.y>2540&&oldX>=3150&&oldX<3570)p.x=max(3166,p.x)
- const y0=p.y;p.vy=min(1220,p.vy+dt*2110);p.y+=p.vy*dt;p.ground=null
- if(y0>=640&&p.y<640&&p.x>=6884&&p.x<7260){p.y=640;p.vy=0}
- if(y0>=2060&&p.y<2060&&(p.x>=1742&&p.x<2956||p.x>=3424)){p.y=2060;p.vy=0}
- if(y0>=1184&&p.y<1184&&p.x>1974&&p.x<2807){p.y=1184;p.vy=0}
- if(y0>=1490&&p.y<1490&&p.x<1586&&p.x>1280){p.y=1490;p.vy=0}
+ // 非對稱重力：上升輕快 (2110)，下落加重 (2860) 不飄
+ const y0=p.y,grav=p.vy<0?T.GRAVITY_UP:T.GRAVITY_FALL
+ p.vy=min(T.MAX_FALL_SPEED,p.vy+dt*grav);p.y+=p.vy*dt;p.ground=null
+ // 頭頂擦邊擠出 (Corner Correction ±14px)，擦到天花板邊角自動滑過
+ const hitCeil=(yC,l,r)=>{
+   if(y0>=yC&&p.y<yC&&p.x>=l&&p.x<r){
+     if(p.x-l<=T.CORNER_NUDGE)p.x=l-1
+     else if(r-p.x<=T.CORNER_NUDGE)p.x=r+1
+     else{p.y=yC;p.vy=0}
+   }
+ }
+ hitCeil(640,6884,7260)
+ hitCeil(2060,1742,2956);hitCeil(2060,3424,99999)
+ hitCeil(1184,1974,2807)
+ hitCeil(1490,1280,1586)
  for(const o of platforms()){
    const [x,,w]=o,y=surface(o,p.x)
    const grounded=o===priorGround&&p.ground===null&&(o[4]==='organ'||abs(y0-surface(o,oldX))<.1)&&p.vy>=0
    if(p.vy>=0&&p.x>=x-12&&p.x<=x+w+12&&(grounded||y0<=y+.01&&p.y>=y)){
-     if(!priorGround&&p.vy>315){p.land=abs(p.vx)>60?.08:.137;snd('land',min(1,p.vy/895))}
-     p.ground=o;p.y=y;p.vy=0;p.boost=false;p.castTime=p.eject=0
+     if(!priorGround&&p.vy>315){p.land=abs(p.vx)>60?.08:.137;snd('land',min(1,p.vy/895));burst(p.x,y,'#d8d2b8',5,90)}
+     p.ground=o;p.y=y;p.vy=0;p.boost=false;p.castTime=p.eject=0;p.flip=0
    }
  }
  // Pop-up organ stops support the feet but never form walls.
@@ -1998,13 +2133,13 @@ function move(dt){
    for(const q of podiums(activeBoss())){
      if(p.x<q.x-6||p.x>q.x+q.w+6||q.y>=513)continue
      if(priorGround?.[4]==='stop'&&priorGround[0]===q.x||y0<=q.y+3&&p.y>=q.y){
-       p.y=q.y;p.vy=0;p.ground=[q.x,q.y,q.w,8,'stop'];p.boost=false;p.land=.06
+       p.y=q.y;p.vy=0;p.ground=[q.x,q.y,q.w,8,'stop'];p.boost=false;p.land=.06;p.flip=0
      }
    }
  }
  if(!s.organ&&p.x>2090&&p.x<2530&&p.y<404&&p.vy<0&&!p.ground)p.triedHigh=true
  const prev=p.stride
- p.stride+=abs(p.x-oldX)/181;p.run=clamp(p.run+(abs(p.vx)>60&&p.ground?dt:-dt)*10,0,1)
+ p.stride+=abs(p.x-oldX)/235;p.run=clamp(p.run+(abs(p.vx)>45&&p.ground?dt*15:-dt*14),0,1)
  if(p.ground&&!p.roll&&!p.stun&&!p.swing&&Math.floor(p.stride*2)>Math.floor(prev*2))snd('step')
  if(p.y>(p.x>1270&&p.x<3440||p.y>=2000?3280:1170)||hazard.some(([x,y,w,h])=>p.x>x&&p.x<x+w&&p.y>=y+10&&p.y<y+h+90))hurt(0,true)
 }
@@ -2013,44 +2148,80 @@ function bindWeapons(e){
  const d=clamp((abs(p.x-e.x)-153)/2,-15,12)
  e.flinch=e.brace=0;p.contact={id:e.id,state:'contact',x:e.x-p.dir*d,y:e.y,dir:-p.dir,px:p.x+p.dir*d,py:p.y}
 }
-function batWindow(e){
- return p.swing>0&&e.aid!==p.aid&&p.dir===-e.dir&&p.length-p.swing>=.035&&p.length-p.swing<.193
+// 1:1 對標 Godot _swing_timing：支援 CLASH_LATE 等待 + 防亂揮縮窗 + 精準拚刀
+function swingTiming(e,late=0){
+ if(p.swing<=0||e.aid===p.aid||p.dir!==-e.dir)return ''
+ const age=p.length-p.swing,on=p.atk?.on??.05
+ if(p.swingFresh&&age<on&&on-age<=T.CLASH_LATE-late)return 'wait'
+ const openFor=age-on
+ const win=p.swingFresh?clashWindowSec():T.CLASH_WINDOW_MASH
+ if(openFor>=0&&openFor<=win){
+   const perf=min(T.CLASH_PERFECT,win*.6)
+   return p.swingFresh&&openFor<=perf?'perfect':'clash'
+ }
+ return ''
 }
-function clash(e,parried=false){
- const heavy=e.red
- const precise=parried||heavy&&p.swing>p.length-.146
- p.dir=sign(e.x-p.x)||1;p.charging=false;p.chain=0;p.bounce=.26;p.clash=.15;p.swing=0
+function clash(e,precise=false){
+ const heavy=e.red,final=heavy||e.left<=1
+ p.clashStreak++;const heat=min(p.clashStreak-1,4)
+ p.dir=sign(e.x-p.x)||1;p.charging=false;p.chargePose=false
+ p.lastSwingT=99 // 拚刀成功，下一棒重新算「看準」
+ p.clashCancel=true // 拚完立刻允許接下一棒，無縫跟上連刀
+ p.bounce=.26;p.clash=.15;p.swing=0;p.vx=0
+ p.recoil=-p.dir*(final?T.CLASH_PUSH*.65:T.CLASH_PUSH)
+ p.inv=max(p.inv,T.CLASH_INVULN)
  p.deflect=p.repeat=p.stun=p.buf=0;e.aid=p.aid;s.clashes++
- if(precise){p.poise=max(0,p.poise-10);s.hint.parry=1;s.parries++}
- impact(e,precise,precise?'parry':'clash')
- bindWeapons(e);ring((p.x+e.x)/2,p.y-64,precise?gold:mint,precise?106:68)
+ if(precise){s.hint.parry=1;s.parries++}
+ slashArcs=[]
+ const pitchRate=1+.06*heat
+ const stopDur=final?.13:.085
+ const shakeAmt=final?12:7+heat
+ impact(e,precise||final,precise?'parry':'clash',shakeAmt,stopDur,pitchRate)
+ if(final)snd('heavy',.75,.88)
+ bindWeapons(e)
+ const midX=(p.x+e.x)*.5,midY=p.y-68
+ ring(midX,midY,precise?gold:mint,final?116:precise?104:74)
+ burst(midX,midY,precise?gold:mint,20+heat*4,340+heat*30)
+ addFloat(midX,midY-46,precise?(heavy?'完美拚刀!':'精準拚刀!'):p.clashStreak>1?'連拚 ×'+p.clashStreak:'拚刀!',precise?gold:mint)
+ playChorus()
  if(!heavy&&e.left>1){
-   e.left--;pose(e,'wind',.46)
+   e.left--;e.strikeWait=0;pose(e,'wind',.44)
  }else{
-   pose(e,'stun',heavy?1.02:precise?.8:.6)
-   e.kick=-e.dir*88
+   pose(e,'stun',heavy?1.02:precise?.88:.68)
+   e.kick=-e.dir*(final?T.CLASH_FINAL_PUSH*.42:T.CLASH_PUSH*.42)
+   p.clashStreak=0
  }
- pressure(e,precise?(heavy?29:21):13)
+ const poiseGain=(heavy&&precise?T.POSTURE_CLASH_HEAVY:precise?T.POSTURE_CLASH_PERFECT:T.POSTURE_CLASH)+heat*T.POSTURE_CLASH_STEP
+ pressure(e,poiseGain)
  if(heavy&&precise){
-    cut=Counter.hold;stop=0;p.contact=null;answer=0
+   cut=Counter.hold;stop=0;p.contact=null;answer=0
  }
 }
-function blockImpact(dir,force){
- p.vx=dir*155;p.brace=.15;p.deflect=0;stop=.042
- ring(p.x+p.dir*44,p.y-63,'#b8d1f2',43);burst(p.x+p.dir*34,p.y-63,'#b8d1f2',6,150)
- snd('clash',.56);strain(force)
+function triggerPerfectDodge(e){
+ p.rollDodged=true;p.inv=max(p.inv,T.PERFECT_DODGE_INVULN)
+ stop=.045;addShake(5)
+ ring(p.x,p.y-50,mint,96);burst(p.x,p.y-52,gold,14,240)
+ snd('parry',.72,1.25)
+ addFloat(p.x,p.y-114,'極限閃避!',mint)
+ if(e&&!e.done&&e.state!=='broken')pressure(e,T.POSTURE_DODGE)
 }
+// 回傳 true 表示已結算；回傳 false 表示球棒差一點點到，稍等 CLASH_LATE 再判
 function swordContact(e){
- if(p.inv>0)return
  if(!e.sweep){
-   if(p.deflect>0&&p.dir===-e.dir){clash(e,true);return}
-   if(batWindow(e)){clash(e);return}
-   if(p.defend&&p.dir===-e.dir){blockImpact(e.dir,e.red?55:35);return}
+   const timing=swingTiming(e,e.strikeWait||0)
+   if(timing==='wait')return false
+   if(timing==='perfect'||timing==='clash'){clash(e,timing==='perfect');return true}
  }
+ if(p.roll>0&&p.inv>0&&!p.rollDodged){
+   triggerPerfectDodge(e)
+   return true
+ }
+ if(p.inv>0)return true
  hurt(e.dir)
- if(!p.guard&&mode==='play'&&p.stun)strain(18)
+ return true
 }
 function beginBlade(e,style){
+ e.atkId=(e.atkId||0)+1;e.strikeWait=0
  e.red=style==='overhead';e.sweep=style==='sweep'
  e.left=style==='pair'?2:1
  pose(e,'wind',e.red?1.00:e.sweep?.88:e.count<=1?.96:.69)
@@ -2099,42 +2270,50 @@ function guardPose(e){
 }
 function hitBoss(e){
  if(e.done||e.state==='broken'||projected(e)||p.swing<=0||e.aid===p.aid||p.stun)return
- const u=1-p.swing/p.length,dx=e.x-p.x
- if(u<.21||u>.57||abs(dx)>(p.heavy?169:151)||dx*p.dir< -23||abs(p.y-e.y)>=103)return
- // Preserve the live collision for an actual bat-to-blade clash.
+ const atk=p.atk||T.ATTACKS.atk1,age=p.length-p.swing,dx=e.x-p.x
+ if(age<atk.on||age>atk.off||abs(dx)>atk.reach+26||dx*p.dir<-32||abs(p.y-e.y)>=114)return
+ // 銀狼的刀馬上落下時讓位給拚刀，避免先結算普通命中又吃刀
+ if(p.swingFresh&&!e.sweep&&timeToBossStrike(e)<=clashWindowSec())return
  if(e.state==='strike'&&!e.hit||e.state==='wind'&&e.timer<.11)return
  e.aid=p.aid
  const front=dx*e.dir<=0
  const protectedNow=blocks(e,dx)
- // The active window opens before some swing strips reach full extension.
- // Register the tip on contact so hit-stop cannot freeze an overhead windup.
  p.batReach=clamp(dx*p.dir-(protectedNow?39:17)-84,-12,26)
- if(protectedNow){
+ // 蓄力重擊能直接打斷銀狼蓄勢/施法
+ if(p.atkKey==='charged'&&['wind','cast'].includes(e.state)&&!isLinked(e)){
+   pose(e,'stun',.62);addFloat(e.x,e.y-115,'破勢重擊!',gold)
+ }
+ if(protectedNow&&p.atkKey!=='charged'){
    e.flinch=e.stiff=0;e.brace=.28;e.braceDir=sign(-dx)||e.dir;e.braceGun=isLinked(e);e.blockCount++
    const wrist=e.x+e.braceDir*39
    p.blockTouch={x:wrist,y:e.y-68,dir:p.dir}
-   ring(wrist,e.y-68,mint,44);burst(wrist,e.y-68,mint,9,198);snd('clash');stop=.052
-   // A guard can be strained, but a clean hit or a deliberate clash must break it.
+   ring(wrist,e.y-68,mint,46);burst(wrist,e.y-68,mint,10,200);snd('clash',.85,1.08);stop=.055;addShake(4)
    const linked=isLinked(e)
    if(!linked)pressure(e,min(99-e.poise,p.heavy?10:6))
+   // 對標 Godot：待機被連砍時，銀狼彈開玩家並搶攻（不再造成玩家失衡硬直）
    e.shoving=linked||e.blockCount>=2
    if(e.shoving){
      e.blockCount=0
-     interrupt();p.stun=p.heavy?.36:.23;p.vx=-p.dir*(e.red?125:302);p.brace=.16
-     p.shoveLength=p.stun;strain(linked?37:31);p.shove=p.shoveLength;snd('heavy',.54)
+     p.recoil=-p.dir*(T.CLASH_PUSH*1.25);p.swing=0;p.clashCancel=true;p.clash=.12
+     snd('clash',1,1.18);addShake(6)
      if(e.state==='rest'){
-       e.last='sweep';e.dir=sign(p.x-e.x)||e.dir
-       beginBlade(e,'sweep')
+       e.dir=sign(p.x-e.x)||e.dir
+       beginBlade(e,'single')
      }
    }
    return
  }
  const exposed=e.state==='recover'||e.state==='stun'||!front
  e.blockCount=0;e.brace=0
- const dmg=(p.heavy?5:2)+(exposed?1:0)
- impact(e,p.heavy,'hit');e.kick=p.dir*(p.heavy?151:47)
- pressure(e,(p.heavy?17:8)+(exposed?4:0),dmg)
- if(e.state==='cast'&&p.heavy&&!['broken','stun'].includes(e.state))pose(e,'stun',.58)
+ const dmg=atk.dmg+(exposed?1:0)
+ impact(e,p.heavy,p.heavy?'hit_heavy':'hit',atk.shake,atk.stop,p.heavy?.96:1.02)
+ if(p.heavy)slashArcs=[]
+ // 玩家後座力（往前推鍵時減半）+ 空中命中上彈
+ const pushIn=(Number(on('right'))-Number(on('left')))*p.dir>0
+ p.recoil=-p.dir*atk.recoil*(pushIn?.6:1)
+ if(p.atkKey==='air')p.vy=min(p.vy,-T.AIR_HIT_BOUNCE)
+ e.kick=p.dir*atk.push*.55
+ pressure(e,atk.posture*(exposed?T.PUNISH_MULT:1),dmg)
 }
 function enemy(e,dt){
  if(e.done||!s.arena)return
@@ -2165,18 +2344,27 @@ function enemy(e,dt){
      e.dir=toward
      if(dist>145)e.x=clamp(e.x+toward*dt*147,e.l,e.r)
    }
-   if(!e.warn&&e.timer<=flashLead(e)){e.warn=true;snd('warn')}
-   if(e.red&&e.timer<.10&&e.warn===true){e.warn=2;snd('bell',.69)}
+   if(!e.warn&&e.timer<=flashLead(e)){e.warn=true;snd(e.red?'warn_red':'warn')}
+   if(e.red&&e.timer<.10&&e.warn===true){e.warn=2;snd('warn_red',1.15,.95)}
    if(e.timer<=0){pose(e,'strike',.34);snd('enemy',.68)}
  }else if(e.state==='strike'){
    if(!e.hit&&e.timer<=.26){
-     e.hit=true
      const reach=e.sweep?206:e.red?194:172
-     if(dist<=reach&&dx*e.dir>=-20&&dy>(e.sweep?-40:-110)&&dy<92)swordContact(e)
-     if(e.sweep&&dy<=-40)s.hint.swept=1
+     if(dist<=reach&&dx*e.dir>=-20&&dy>(e.sweep?-40:-110)&&dy<92){
+       const resolved=swordContact(e)
+       if(!resolved&&e.strikeWait<T.CLASH_LATE){
+         e.strikeWait+=dt
+       }else{
+         e.hit=true
+       }
+     }else{
+       e.hit=true
+       if(e.sweep&&dy<=-40)s.hint.swept=1
+     }
      if(mode!=='play'||e.state!=='strike')return
    }
    if(e.timer<=0){
+     e.strikeWait=0
      if(e.left>1){e.left--;pose(e,'wind',.43)}
      else pose(e,'recover',e.red?.86:.62)
    }
@@ -2256,8 +2444,15 @@ function sim(dt){
   }else cut=max(0,cut-dt)
   edge={};return
  }
- if(stop>0){stop-=dt;if(stop<=0)p.contact=p.blockTouch=null;return}
- t+=dt;s.time+=dt;show=max(0,show-dt);flash=max(0,flash-dt)
+ if(stop>0){
+   // 頓幀期間照樣吃進輸入緩衝，徹底杜絕吞鍵
+   if(edge.jump)p.queue=T.INPUT_BUFFER
+   if(edge.hit)p.buf=T.INPUT_BUFFER
+   if(edge.roll)p.rollBuf=T.INPUT_BUFFER
+   shake=max(0,shake-T.SHAKE_DECAY*dt*.4)
+   stop-=dt;if(stop<=0)p.contact=p.blockTouch=null;edge={};return
+ }
+ t+=dt;s.time+=dt;show=max(0,show-dt);flash=max(0,flash-dt);shake=max(0,shake-T.SHAKE_DECAY*dt)
  p.lift=max(0,p.lift-dt)
  rollCar(dt);moveCabin(dt)
  if(p.elevator){liftRide(dt);edge={};return}
@@ -2306,7 +2501,14 @@ function sim(dt){
  for(const q of particles){q.x+=q.vx*dt;q.y+=q.vy*dt;q.vy+=620*dt;q.life-=dt}
  particles=particles.filter(q=>q.life>0)
  for(const a of fx)a.life-=dt
- fx=fx.filter(a=>a.life>0);edge={}
+ fx=fx.filter(a=>a.life>0)
+ for(const g of ghosts)g.life-=dt
+ ghosts=ghosts.filter(g=>g.life>0)
+ for(const f of floats){f.y-=42*dt;f.life-=dt}
+ floats=floats.filter(f=>f.life>0)
+ for(const a of slashArcs)a.t+=dt
+ slashArcs=slashArcs.filter(a=>a.t<a.dur)
+ edge={}
 }
 function rect(x,y,w,h,f){c.fillStyle=f;c.fillRect(x,y,w,h)}
 function text(s,x,y,size,col=white,align='center',face='Microsoft JhengHei',bold=600){c.fillStyle=col;c.textAlign=align;c.font=bold+' '+size+'px "'+face+'",sans-serif';c.fillText(s,x,y)}
@@ -2351,17 +2553,17 @@ function waves(dt){
      }
    }else if(p.y>f.y-5&&p.y<f.y+120){
      const dx=f.x-p.x,front=p.dir*f.vx<0
-     const returning=front&&dx*p.dir>-14&&((p.swing>0&&abs(dx)<126&&p.length-p.swing<.22)||(p.deflect>0&&abs(dx)<72))
+     const returning=front&&dx*p.dir>-14&&p.swing>0&&abs(dx)<132&&p.length-p.swing<.22
      if(returning){
-       const age=p.length-p.swing
-       f.solid=!f.duo||p.deflect>0||age>=.05&&age<=.15
-       if(p.deflect>0){p.deflect=p.repeat=0;s.parries++}
+       const age=p.length-p.swing,on=p.atk?.on??.05
+       f.solid=!f.duo||age>=on&&age<=on+.12
        const tint=f.solid?gold:'#b8bbff'
        if(f.duo&&f.solid){snd('bell',.54);p.sweet={x:f.x,y:f.y,until:t+.14}}
-       playChorus();f.back=true;f.vx*=-1.65;ring(f.x,f.y,tint,f.solid?94:48);burst(f.x,f.y,tint);snd('reflect',f.solid?1:.58);stop=f.solid?.07:.035
+       playChorus();f.back=true;f.vx*=-1.65;ring(f.x,f.y,tint,f.solid?94:48);burst(f.x,f.y,tint);snd('reflect',f.solid?1:.58,f.solid?1.12:1);stop=f.solid?.07:.035;addShake(f.solid?6:3)
      }else if(abs(dx)<32){
        f.life=0
-       if(p.inv<=0){if(front&&p.defend)blockImpact(sign(f.vx),28);else hurt(sign(f.vx))}
+       if(p.roll>0&&p.inv>0&&!p.rollDodged)triggerPerfectDodge(e)
+       else if(p.inv<=0)hurt(sign(f.vx))
      }
    }
  }
@@ -3278,7 +3480,9 @@ const drawOrder=o=>o[1]===3090?3:o[5]==='balcony2'||(o[1]===1370||o[1]<100)&&o[4
 function scene(){
  c=world;c.setTransform(0.5,0,0,.5,0,0);c.imageSmoothingEnabled=false
  background()
- c.save();c.translate(-2*Math.round(cx/2),-2*Math.round(cy/2))
+ const sx=shake>0?Math.round((Math.random()*2-1)*shake):0
+ const sy=shake>0?Math.round((Math.random()*2-1)*shake):0
+ c.save();c.translate(-2*Math.round((cx+sx)/2),-2*Math.round((cy+sy)/2))
  drawGallery(c,cx,cy,clock);drawVaults();drawCinema(c,cx,cy,clock,s);drawWings(c,cx,cy,s)
  towerArt(true)
  for(const o of [...platforms().sort((a,b)=>drawOrder(a)-drawOrder(b)),...hazard.map(h=>[...h,'spikes'])]){
@@ -3302,7 +3506,20 @@ function scene(){
  if(cx+1280>4860&&cx<7100)drawClockwork()
  machineSignals();stageArt(activeBoss())
  for(const e of units)if(abs(e.x-cx-640)<850)drawEnemy(e)
+ if(Actor.drawGhosts&&ghosts.length)Actor.drawGhosts(c,ghosts)
  drawWaves();hero();drawReturnCue()
+ // 輕量外圍能量拖尾弧（配合手繪像素刀光關鍵幀，增強速度感不遮擋主畫面）
+ for(const a of slashArcs){
+   if(a.t<0)continue
+   const u=clamp(a.t/a.dur,0,1),e=1-(1-u)**3
+   c.save();c.translate(p.x+a.ofsX,p.y+a.ofsY);c.scale(a.dir,a.flip?-1:1)
+   c.rotate(-.55+e*1.45);c.globalAlpha=(1-u*u)*.52
+   for(let j=0;j<3;j++){
+     c.beginPath();c.arc(0,0,a.r-j*5,-1.18+j*.18,.22);c.lineWidth=j?(a.heavy?4:2.5):(a.heavy?2.5:1.5)
+     c.strokeStyle=j?a.col+'55':'#fffef0';c.stroke()
+   }
+   c.restore()
+ }
  if(!s.arena&&!p.knockdown){drawFoamSignal();if(cx+1280>4860&&cx<7100)drawLampSignal()}
  for(const q of fx){
    if(q.bridge){
@@ -3313,6 +3530,11 @@ function scene(){
    }else{c.globalAlpha=q.life/.32;dot(q.x,q.y,q.size*(1-q.life/.32),q.col,true)}
  }
  for(const q of particles){c.globalAlpha=min(1,q.life*3);line(q.x,q.y,q.x-q.vx*.034,q.y-q.vy*.034,q.col,3)}
+ for(const f of floats){
+   c.save();c.globalAlpha=clamp(f.life/.28,0,1)
+   c.shadowBlur=6;c.shadowColor='#07091f'
+   text(f.txt,f.x,f.y,19,f.col);c.restore()
+ }
  c.restore();c=screen;c.imageSmoothingEnabled=false;c.drawImage(screenBuffer,0,0,1280,720)
  if(p.knockdown||p.wake){
    const a=p.wake?p.wake/.19:clamp((p.knockdown.age-.61)/.18,0,1)
@@ -3338,15 +3560,14 @@ function duelHUD(e){
  rect(392,55,496,5,'#3d273f');rect(392,55,496*e.h/e.max,5,projected(e)?'#8da6cb':'#d47b95')
  if(projected(e))for(let j=0;j<496;j+=13)line(392+j,60,396+j,55,'#101831b8',3)
  strainBar(640,78,384,e.poise,broken?'破勢':'架勢',false)
- strainBar(640,670,300,p.poise,p.weak?'失衡':'架勢',true)
  if(cut||mode!=='play')return
  if(broken){
    const x=clamp(e.x-cx,85,1195),y=e.y-cy-153
    glow(x,y,55,'#ff475da8');gem(x,y,15,'#a02a44');gem(x,y,9,'#ffe198')
    rect(x-41,y+24,82,4,'#43273f');rect(x-41,y+24,82*e.timer/e.duration,4,gold)
-   if(guide('finish'))text(btn('靠近按 J 追擊','靠近按 X 追擊'),x,y-27,18,white)
+   if(guide('finish'))text(btn('靠近按 J / K 處決','靠近按 X 處決'),x,y-27,18,white)
  }else if(!show&&e.state==='wind'&&!e.sweep&&!e.red&&e.count<=1&&!s.hint.parry&&guide('guard'))
-   text(btn('按住 E 防守　刀落時點按彈反','按住 LB 防守　刀落時點按彈反'),640,618,18,'#f9e4ba')
+   text(btn('銀狼落刀時按 J / K 揮棒拚刀　Shift 翻滾','銀狼落刀時按 X 揮棒拚刀　B / RB 翻滾'),640,618,18,'#f9e4ba')
  else if(!show&&e.sweep&&e.state==='wind'&&!s.hint.swept&&guide('sweep'))
    text(btn('空白　跳過低掃','A　跳過低掃'),640,618,18,'#f3b4ff')
 }
@@ -3669,8 +3890,8 @@ function toggle(){
   foldTools(false);debug.hidden=false;mode='play';show=0
  }else{
   debug.hidden=true;({s,p,units,mode,cx,cy,t,shots,cut,answer,arrival,freeze,stop}=secret);Object.assign(carRoof,secret.tram);p.ground=secret.surface;secret=null
-  $('#speed').value=345;$('#timing').value=175;$('#imm').checked=$('#slow').checked=false
-  flash=show=0;edge={};down={};fx=[];particles=[]
+  $('#speed').value=T.RUN_SPEED;$('#timing').value=Math.round(T.CLASH_WINDOW*1000);$('#imm').checked=$('#slow').checked=false
+  flash=show=shake=0;edge={};down={};fx=[];particles=[];ghosts=[];floats=[];slashArcs=[]
  }
 }
 $('#quiet').onchange=ev=>{quiet=ev.target.checked}
@@ -3729,7 +3950,7 @@ function tick(v){
  while(acc>=1/120){sim(1/120);acc-=1/120}
  if(mode!=='start'&&mode!=='map')scene()
  overlay()
- if(!debug.hidden)$('output').textContent='x '+Math.round(p.x)+'   y '+Math.round(p.y)+'   hp '+p.hp+' / '+s.max+'\n拚刀 '+s.clashes+'　借力 '+p.bounce.toFixed(2)+'s\n速度 '+$('#speed').value+'   彈反 '+$('#timing').value+'ms\n'+units.map(e=>e.done?'×':e.phase+' · '+e.state).join('  ')+'  '+(s.circuit?'琴管 ':'')+(s.rig?'吊燈':'')+'\n'+heading()
+ if(!debug.hidden)$('output').textContent='x '+Math.round(p.x)+'   y '+Math.round(p.y)+'   hp '+p.hp+' / '+s.max+'\n拚刀 '+s.clashes+'　招式 '+(p.swing?p.atkKey:'idle')+'　震屏 '+shake.toFixed(1)+'\n速度 '+$('#speed').value+'   拚刀窗 '+$('#timing').value+'ms\n'+units.map(e=>e.done?'×':e.phase+' · '+e.state).join('  ')+'  '+(s.circuit?'琴管 ':'')+(s.rig?'吊燈':'')+'\n'+heading()
  requestAnimationFrame(tick)
 }
 requestAnimationFrame(tick)

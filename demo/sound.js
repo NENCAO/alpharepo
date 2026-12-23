@@ -1,8 +1,37 @@
 // Local instruments and Foley. The score uses audio time so frame pacing cannot change pitch.
 const Sound = (() => {
-  let ac, out, music, fx, room, air, white, duck, compressor
+  let ac, out, music, fx, sfxDry, room, air, white, duck, compressor
   let zone='city', playing=false, muted=false, next=0, pulse=0, foot=1
-  const last=new Map(), rand=(a,b)=>a+(b-a)*Math.random(), pitch=n=>440*2**((n-69)/12)
+  const last=new Map(), samples=new Map(), rand=(a,b)=>a+(b-a)*Math.random(), pitch=n=>440*2**((n-69)/12)
+  let decoded=false
+  function decodeBank(){
+    if(!ac||decoded||typeof SFX_BANK==='undefined')return
+    decoded=true
+    for(const [name,b64] of Object.entries(SFX_BANK)){
+      try{
+        const bin=atob(b64), bytes=new Uint8Array(bin.length)
+        for(let i=0;i<bin.length;i++)bytes[i]=bin.charCodeAt(i)
+        ac.decodeAudioData(bytes.buffer.slice(0),buf=>samples.set(name,buf),()=>{})
+      }catch{}
+    }
+  }
+  // 1:1 對標 Godot _play_sfx(nm, vol_db, pitch)：支援 dB 音量、變調與多層疊音
+  function playSample(name,volDb=0,rate=1,delay=0,pan=0,intensity=1){
+    const buf=samples.get(name)
+    if(!ac||!buf)return false
+    const src=ac.createBufferSource()
+    src.buffer=buf
+    src.playbackRate.value=Math.max(.45,Math.min(2.2,rate))
+    const g=ac.createGain()
+    const lin=Math.pow(10,volDb/20)*Math.min(1.4,intensity)*.88
+    g.gain.value=lin
+    src.connect(g)
+    if(pan&&ac.createStereoPanner){
+      const p=ac.createStereoPanner();p.pan.value=pan;g.connect(p);p.connect(sfxDry||fx)
+    }else g.connect(sfxDry||fx)
+    src.start(ac.currentTime+.002+delay)
+    return true
+  }
   const note=(gain,time,duration,hz,vol,end=hz,pan=0,attack=.004,kind='sine')=>{
     const osc=ac.createOscillator()
     osc.type=kind
@@ -67,6 +96,7 @@ const Sound = (() => {
         duck=channel(compressor)
         music=channel(duck,0)
         fx=channel(compressor)
+        sfxDry=channel(compressor,1.0)
         // Short, diffuse reflections with a little more space in the submerged orchestra pit.
         const ir=ac.createBuffer(2,Math.floor(ac.sampleRate*1.48),ac.sampleRate)
         for(let i=0;i<2;i++){
@@ -84,6 +114,9 @@ const Sound = (() => {
         room=channel(compressor,.26)
         con.connect(cut);cut.connect(room)
         music.connect(con);fx.connect(con)
+        // 原版真實戰鬥音效只送極少量空間殘響，保持金屬斬擊清脆不發悶
+        const sfxVerb=channel(con,.14)
+        sfxDry.connect(sfxVerb)
         white=ac.createBuffer(1,ac.sampleRate*2,ac.sampleRate)
         const d=white.getChannelData(0)
         for(let i=0;i<d.length;i++)d[i]=rand(-1,1)
@@ -92,8 +125,10 @@ const Sound = (() => {
         music.gain.value=playing ? (zone==='win'?.29:.54) : 0
         room.gain.value=zone==='pit'?.52:.25
         air.frequency.value=zone==='pit'?1650:6100
+        decodeBank()
       }
       if(ac.state==='suspended'||ac.state==='interrupted')ac.resume().catch(()=>{})
+      decodeBank()
     }catch{ac?.close?.().catch(()=>{});ac=out=null}
   }
   function mute(v){
@@ -178,13 +213,13 @@ const Sound = (() => {
     if(next<now-.05)next=now+.02
     while(next<now+.13)next+=score(Math.max(next,now+.005),pulse++)
   }
-  function play(name,intensity=1){
+  function play(name,intensity=1,rate=1){
     if(!ac||muted||!(intensity>0))return
     const t=ac.currentTime+.003
-    const gap=name==='step'?.105:name==='warn'?.12:.045
+    const gap=name==='step'?.105:name==='warn'?.12:.042
     if(t-(last.get(name)??-1)<gap)return
     last.set(name,t)
-    const v=Math.min(1.35,intensity),r=rand(.94,1.06)
+    const v=Math.min(1.35,intensity),r=rand(.94,1.06)*Math.max(.65,Math.min(1.65,rate))
     const tone=(f,d,a,end=f,delay=0,pan=0,attack=.003)=>note(fx,t+delay,d,f,a*v,end,pan,attack)
     const wind=(f,g,d,a,delay=0,attack=.003,pan=0,q=.75)=>hiss(fx,t+delay,d,f,g,a*v,pan,attack,q)
     const impact=(a,p=1)=>{
@@ -207,6 +242,8 @@ const Sound = (() => {
         tone(3.71*f,.19,gain*.095,3.7*f,when,pan)
       })
     }
+    const r0=Math.max(.55,Math.min(1.85,rate))
+    const jit=rand(.96,1.04)
     switch(name){
       case 'step':
         foot=-foot
@@ -215,66 +252,174 @@ const Sound = (() => {
         wind(4800,1200,.08,.049,.038,.002,foot*.18)
         break
       case 'jump':
-        wind(550,1740,.23,.152,0,.025);tone(118,.104,.088,75)
-        wind(2850,1250,.185,.063,.038,.019,.18)
+        if(!playSample('slash_light',-7.5,1.42*r0*jit,0,0,v)){
+          wind(550,1740,.23,.152,0,.025);tone(118,.104,.088,75)
+        }
         break
-      case 'land':impact(.46,1.15);wind(2600,520,.14,.104,.047);break
+      case 'land':
+        if(!playSample('panel_slam',-8.5,.86*jit,0,0,v)){
+          impact(.46,1.15);wind(2600,520,.14,.104,.047)
+        }
+        break
       case 'roll':
-        wind(1750,260,.23,.22,0,.04,-.18);wind(690,1840,.2,.146,.105,.023,.18)
-        tone(121,.15,.112,57,.102);break
-      case 'bat':case 'heavy':{
-        const big=name==='heavy'
-        wind(485*r,2650,.119,.16,0,.034,-.32)
-        wind(big?1780:2820,270,big?.34:.22,big?.46:.29,.049,.017,.3)
-        tone(big?204:331,.17,big?.112:.069,61,.046,0,.021)
-        if(big)wind(390,110,.3,.34,.076,.02)
+        if(!playSample('slash_light',-2.5,1.20*r0*jit,0,0,v)){
+          wind(1750,260,.23,.22,0,.04,-.18);tone(121,.15,.112,57,.102)
+        }
         break
-      }
+      case 'bat':
+        if(!playSample('slash_light',-1.8,r0*jit,0,0,v)){
+          wind(485*r,2650,.119,.16,0,.034,-.32);wind(2820,270,.22,.29,.049,.017,.3)
+        }
+        break
+      case 'heavy':
+        if(playSample('clash_metal',.5,.92*r0*jit,0,0,v)){
+          playSample('slash_light',-1.5,.82*r0,0,0,v)
+        }else{
+          wind(1780,270,.34,.46,.049,.017,.3);tone(204,.17,.112,61,.046,0,.021)
+        }
+        break
       case 'charge':
-        wind(260,2810,.53,.173,0,.28)
-        tone(211,.47,.047,744,0,0,.31);tone(319,.49,.043,1108,0,.22,.31);break
-      case 'hit':impact(.94,r);ring(431*r,.067,.29);break
-      case 'hurt':lowerBed(t,.47,.12);impact(1.1,.75);wind(4200,230,.32,.22);tone(278,.21,.104,81);break
-      case 'clash':case 'parry':{
-        const perfect=name==='parry'
-        lowerBed(t,perfect?.18:.56,perfect?.36:.11)
-        impact(.92);ring(perfect?881:673*r,.133,perfect?1.29:.66)
-        wind(5700,1860,.192,.168)
-        if(perfect){motif([81,88,93],.047,.056);wind(610,3500,.59,.097,.02,.15)}
+        if(!playSample('panel_slam',-1.5,1.38*r0,0,0,v)){
+          wind(260,2810,.53,.173,0,.28);tone(211,.47,.047,744,0,0,.31)
+        }
         break
-      }
+      case 'hit':
+        if(!playSample('guard_clink',-1.2,r0*jit,0,0,v)){
+          impact(.94,r);ring(431*r,.067,.29)
+        }
+        break
+      case 'hit_heavy':
+        if(!playSample('clash_metal',-.2,r0*jit,0,0,v)){
+          impact(1.15,r);ring(360*r,.09,.35)
+        }
+        break
+      case 'hurt':
+        lowerBed(t,.47,.14)
+        if(playSample('clash_metal',.6,.80*jit,0,0,v)){
+          playSample('panel_slam',-2.5,.75,0,0,v)
+        }else{
+          impact(1.1,.75);wind(4200,230,.32,.22);tone(278,.21,.104,81)
+        }
+        break
+      case 'clash':
+        lowerBed(t,.52,.13)
+        if(!playSample('zzz_light_parry',.8,r0,0,0,v)){
+          impact(.92,Math.min(1.25,rate));ring(673*r,.133,.66)
+        }
+        break
+      case 'parry':
+        lowerBed(t,.18,.38)
+        if(!playSample('zzz_parry_clang',1.6,r0,0,0,v)){
+          impact(.92,1.1);ring(881*r,.133,1.29);motif([81,88,93],.047,.056)
+        }
+        break
       case 'counter':
-        lowerBed(t,.23,.21);impact(1.18,.87);ring(523,.13,.97)
-        wind(5400,250,.4,.23,.01);tone(69,.57,.164,35,.054);break
-      case 'warn':
-        lowerBed(t,.61,.114);wind(860,3800,.17,.113,0,.047)
-        tone(608,.17,.082,796);tone(1216,.15,.043,1592);tone(852,.132,.065,851,.073);break
-      case 'enemy':wind(3770,471,.22,.222,.01,.018,-.28);tone(789,.134,.046,175);break
-      case 'shot':wind(4200,750,.21,.18);tone(1220,.294,.083,117,.01);tone(482,.248,.109,89);break
-      case 'reflect':ring(775,.105,.48);tone(548,.17,.077,1460);wind(760,3400,.21,.15);break
-      case 'break':
-        lowerBed(t,.34,.25);impact(.94,.8);ring(322,.121,.92)
-        for(let i=0;i<9;i++){const f=rand(1100,3510);tone(f,.235,.029,f*.95,.04+i*.024,rand(-.64,.64))}
+        lowerBed(t,.20,.30)
+        if(playSample('counter_slice',1.8,r0,0,0,v)){
+          playSample('zzz_parry_clang',.4,.92,0,0,v)
+        }else{
+          impact(1.18,.87);ring(523,.13,.97);wind(5400,250,.4,.23,.01)
+        }
         break
-      case 'pickup':motif([76,81,88],.062);break
-      case 'ability':lowerBed(t,.5,.37);motif([62,69,74,76,81,84,88],.087,.087);wind(500,3300,.78,.116,0,.35);break
-      case 'save':motif([62,69,76],.15,.058);break
-      case 'unlock':impact(.46);wind(225,770,.7,.21,.05,.18);motif([57,64,69,72],.112);break
-      case 'win':lowerBed(t,.21,.84);motif([50,57,62,66,69,73,76,81],.137,.112);wind(920,3600,1,.135,.1,.4);break
-      case 'double':wind(360,2400,.39,.184,0,.025);motif([74,81],.055,.046);break
-      case 'bubble':tone(308*r,.18,.09,1080,0,.14,.02);tone(548,.16,.048,1450,.063,-.26,.018);break
+      case 'warn':
+        lowerBed(t,.65,.11)
+        if(!playSample('zzz_telegraph_flash',-4.5,1.32*r0,0,0,v)){
+          wind(860,3800,.17,.113,0,.047);tone(608,.17,.082,796)
+        }
+        break
+      case 'warn_red':
+        lowerBed(t,.45,.18)
+        if(!playSample('zzz_telegraph_flash',-1.2,.82*r0,0,0,v)){
+          wind(860,3800,.17,.14,0,.047);tone(480,.2,.11,640)
+        }
+        break
+      case 'enemy':
+        if(!playSample('slash_light',-.8,.95*r0*jit,0,0,v)){
+          wind(3770,471,.22,.222,.01,.018,-.28);tone(789,.134,.046,175)
+        }
+        break
+      case 'shot':
+        if(!playSample('slash_light',-3.5,1.72*jit,0,0,v)){
+          wind(4200,750,.21,.18);tone(1220,.294,.083,117,.01)
+        }
+        break
+      case 'reflect':
+        if(!playSample('zzz_light_parry',-1.0,1.22*r0,0,0,v)){
+          ring(775,.105,.48);tone(548,.17,.077,1460)
+        }
+        break
+      case 'break':
+        lowerBed(t,.30,.32)
+        if(playSample('zzz_parry_clang',1.4,.78,0,0,v)){
+          playSample('panel_slam',1.2,.72,.015,0,v)
+        }else{
+          impact(.94,.8);ring(322,.121,.92)
+        }
+        break
+      case 'pickup':
+        playSample('zzz_light_parry',-4.0,1.42,0,0,v)
+        motif([76,81,88],.062)
+        break
+      case 'ability':
+        lowerBed(t,.5,.37)
+        playSample('zzz_parry_clang',-2.0,1.25,0,0,v)
+        motif([62,69,74,76,81,84,88],.087,.078)
+        break
+      case 'save':
+        playSample('guard_clink',-4.0,1.35,0,0,v)
+        motif([62,69,76],.15,.058)
+        break
+      case 'unlock':
+        playSample('sf6_di_brush',-1.5,.92,0,0,v)
+        playSample('panel_slam',-2.0,.90,.03,0,v)
+        motif([57,64,69,72],.112)
+        break
+      case 'win':
+        lowerBed(t,.21,.84)
+        playSample('zzz_parry_clang',.5,1.0,0,0,v)
+        motif([50,57,62,66,69,73,76,81],.137,.112)
+        break
+      case 'double':
+        if(!playSample('slash_light',-4.0,1.65*jit,0,0,v)){
+          wind(360,2400,.39,.184,0,.025);motif([74,81],.055,.046)
+        }
+        break
+      case 'bubble':
+        tone(308*r,.18,.09,1080,0,.14,.02);tone(548,.16,.048,1450,.063,-.26,.018)
+        break
       case 'bell':
         wind(1800,820,.085,.13);ring(659.26,.106,1.65)
-        tone(988,.87,.065,985,.16,.36);tone(1318,1.21,.057,1317,.32,.56);break
+        tone(988,.87,.065,985,.16,.36);tone(1318,1.21,.057,1317,.32,.56)
+        break
       case 'keytouch':
-        tone(739.99,.060,.071);tone(1108.73,.08,.055,1108.73,.055);break
+        if(!playSample('panel_slam',-1.5,1.35,0,0,v)){
+          tone(739.99,.060,.071);tone(1108.73,.08,.055,1108.73,.055)
+        }
+        break
       case 'keyslam':
-        wind(3300,700,.082,.12);tone(247,.13,.098,116);tone(1479.98,.045,.06)
-        tone(1108.73,.062,.061,1108.73,.048);tone(739.99,.10,.061,739.99,.105);break
-      case 'switch':wind(2910,680,.1,.24);tone(422,.076,.098,181);tone(193,.115,.091,112,.057);break
-      case 'death':lowerBed(t,.18,.49);wind(1240,150,.66,.18);tone(138,.69,.16,46);tone(330,.58,.071,95);break
-      case 'phase':lowerBed(t,.33,.24);wind(110,2680,.45,.18,0,.22);motif([74,69,65,62],.067);break
+        if(playSample('sf6_di_brush',1.2,.70,0,0,v)){
+          playSample('panel_slam',1.8,.62,.02,0,v)
+        }else{
+          wind(3300,700,.082,.12);tone(247,.13,.098,116)
+        }
+        break
+      case 'switch':
+        if(!playSample('guard_clink',-2.5,1.22*jit,0,0,v)){
+          wind(2910,680,.1,.24);tone(422,.076,.098,181)
+        }
+        break
+      case 'death':
+        lowerBed(t,.18,.49)
+        playSample('clash_metal',1.2,.62,0,0,v)
+        playSample('panel_slam',.8,.58,.03,0,v)
+        break
+      case 'phase':
+        lowerBed(t,.33,.24)
+        if(!playSample('sf6_di_brush',-1.5,.88*r0,0,0,v)){
+          wind(110,2680,.45,.18,0,.22);motif([74,69,65,62],.067)
+        }
+        break
     }
   }
-  return {start,mute,scene,play}
+  return {start,mute,scene,play,playSample,sampleCount:()=>samples.size}
 })()
